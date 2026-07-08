@@ -59,6 +59,7 @@ static ScalerFunction scaler_function;
 static FILE *wfex_file;
 static int wfcore_socket_fd = -1;
 static uint32_t *wfex_frame;
+static size_t wfex_frame_pixels;
 static uint64_t wfex_frame_index;
 static uint64_t wfex_max_frames;
 static uint32_t wfcore_last_buttons;
@@ -243,6 +244,11 @@ void reinit_fullscreen(int new_display)
 {
 	fullscreen_display = new_display;
 
+	if (wfcore_mode)
+	{
+		return;
+	}
+
 	if (fullscreen_display >= SDL_GetNumVideoDisplays())
 	{
 		fullscreen_display = 0;
@@ -298,11 +304,18 @@ void toggle_fullscreen(void)
 
 bool init_scaler(unsigned int new_scaler)
 {
+	if (new_scaler >= scalers_count)
+		return false;
+
+	if (wfcore_mode)
+	{
+		scaler = new_scaler;
+		return true;
+	}
+
 	int w = scalers[new_scaler].width,
 	    h = scalers[new_scaler].height;
 	int bpp = main_window_tex_format->BitsPerPixel; // TODOSDL2
-
-	scaler = new_scaler;
 
 	deinit_texture();
 	init_texture();
@@ -425,6 +438,7 @@ static void init_wfex_export(void)
 		}
 		return;
 	}
+	wfex_frame_pixels = (size_t)vga_width * (size_t)vga_height;
 
 	const char *max_frames = getenv("OPENTYRIAN_WFEX_MAX_FRAMES");
 	wfex_max_frames = max_frames != NULL ? strtoull(max_frames, NULL, 10) : 0;
@@ -434,6 +448,7 @@ static void deinit_wfex_export(void)
 {
 	free(wfex_frame);
 	wfex_frame = NULL;
+	wfex_frame_pixels = 0;
 	if (wfex_file != NULL)
 	{
 		fclose(wfex_file);
@@ -450,13 +465,26 @@ static void export_wfex_frame(SDL_Surface *surface)
 {
 	if (wfex_file == NULL && wfcore_socket_fd < 0)
 		return;
-	if (wfex_frame == NULL)
-		return;
 	if (wfex_max_frames != 0 && wfex_frame_index >= wfex_max_frames)
 		return;
 	wfcorePollInput();
 
 	assert(surface->format->BitsPerPixel == 8);
+	size_t required_pixels = (size_t)surface->w * (size_t)surface->h;
+	if (required_pixels == 0)
+		return;
+	if (wfex_frame_pixels < required_pixels)
+	{
+		uint32_t *new_frame = realloc(wfex_frame, required_pixels * sizeof(*wfex_frame));
+		if (new_frame == NULL)
+		{
+			fprintf(stderr, "warning: failed to resize WFEX frame buffer to %dx%d\n", surface->w, surface->h);
+			return;
+		}
+		wfex_frame = new_frame;
+		wfex_frame_pixels = required_pixels;
+	}
+
 	Uint8 *pixels = surface->pixels;
 	for (int y = 0; y < surface->h; y++)
 	{

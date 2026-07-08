@@ -34,6 +34,7 @@
 #include "video_scale.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
 #ifdef _MSC_VER
 #include <direct.h>
@@ -260,6 +261,7 @@ bool load_opentyrian_config(void)
 	fullscreen_display = -1;
 	set_scaler_by_name("Scale2x");
 	memcpy(keySettings, defaultKeySettings, sizeof(keySettings));
+	bool wfcore_mode = getenv("OPENTYRIAN_WFCORE") != NULL;
 	
 	Config *config = &opentyrian_config;
 	
@@ -277,7 +279,7 @@ bool load_opentyrian_config(void)
 	ConfigSection *section;
 	
 	section = config_find_section(config, "video", NULL);
-	if (section != NULL)
+	if (section != NULL && !wfcore_mode)
 	{
 		config_get_int_option(section, "fullscreen", &fullscreen_display);
 		
@@ -312,6 +314,7 @@ bool load_opentyrian_config(void)
 
 bool save_opentyrian_config(void)
 {
+	bool wfcore_mode = getenv("OPENTYRIAN_WFCORE") != NULL;
 	Config *config = &opentyrian_config;
 	
 	ConfigSection *section;
@@ -320,11 +323,11 @@ bool save_opentyrian_config(void)
 	if (section == NULL)
 		exit(EXIT_FAILURE);  // out of memory
 	
-	config_set_int_option(section, "fullscreen", fullscreen_display);
+	config_set_int_option(section, "fullscreen", wfcore_mode ? -1 : fullscreen_display);
 	
-	config_set_string_option(section, "scaler", scalers[scaler].name);
+	config_set_string_option(section, "scaler", wfcore_mode ? "Scale2x" : scalers[scaler].name);
 	
-	config_set_string_option(section, "scaling_mode", scaling_mode_names[scaling_mode]);
+	config_set_string_option(section, "scaling_mode", wfcore_mode ? "Integer" : scaling_mode_names[scaling_mode]);
 
 	section = config_find_or_add_section(config, "keyboard", NULL);
 	if (section == NULL)
