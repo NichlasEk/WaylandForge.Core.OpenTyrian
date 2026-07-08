@@ -19,7 +19,6 @@
 #include "video.h"
 
 #include "keyboard.h"
-#include "loudness.h"
 #include "opentyr.h"
 #include "palette.h"
 #include "video_scale.h"
@@ -359,8 +358,6 @@ void JE_clr256(SDL_Surface *screen)
 void JE_showVGA(void) 
 { 
 	export_wfex_frame(VGAScreen);
-	if (wfcore_mode)
-		wfcore_pump_audio();
 	if (!wfcore_mode)
 	{
 		scale_and_flip(VGAScreen);
@@ -538,10 +535,10 @@ static void apply_wfcore_buttons(uint32_t buttons)
 	keysactive[SDL_SCANCODE_DOWN] = (buttons & (1u << 2)) != 0;
 	keysactive[SDL_SCANCODE_LEFT] = (buttons & (1u << 3)) != 0;
 	keysactive[SDL_SCANCODE_RIGHT] = (buttons & (1u << 4)) != 0;
-	keysactive[SDL_SCANCODE_RETURN] = (buttons & (1u << 5)) != 0;
-	keysactive[SDL_SCANCODE_SPACE] = (buttons & (1u << 6)) != 0;
-	keysactive[SDL_SCANCODE_LCTRL] = (buttons & (1u << 7)) != 0;
-	keysactive[SDL_SCANCODE_LALT] = (buttons & (1u << 8)) != 0;
+	keysactive[SDL_SCANCODE_RETURN] = (buttons & ((1u << 5) | (1u << 7) | (1u << 11))) != 0;
+	keysactive[SDL_SCANCODE_SPACE] = (buttons & ((1u << 6) | (1u << 10))) != 0;
+	keysactive[SDL_SCANCODE_LCTRL] = (buttons & (1u << 8)) != 0;
+	keysactive[SDL_SCANCODE_LALT] = (buttons & (1u << 9)) != 0;
 
 	if ((pressed & (1u << 0)) != 0) wfcorePushKeyInput(SDL_SCANCODE_ESCAPE);
 	if ((pressed & (1u << 1)) != 0) wfcorePushKeyInput(SDL_SCANCODE_UP);
@@ -550,8 +547,11 @@ static void apply_wfcore_buttons(uint32_t buttons)
 	if ((pressed & (1u << 4)) != 0) wfcorePushKeyInput(SDL_SCANCODE_RIGHT);
 	if ((pressed & (1u << 5)) != 0) wfcorePushKeyInput(SDL_SCANCODE_RETURN);
 	if ((pressed & (1u << 6)) != 0) wfcorePushKeyInput(SDL_SCANCODE_SPACE);
-	if ((pressed & (1u << 7)) != 0) wfcorePushKeyInput(SDL_SCANCODE_LCTRL);
-	if ((pressed & (1u << 8)) != 0) wfcorePushKeyInput(SDL_SCANCODE_LALT);
+	if ((pressed & (1u << 7)) != 0) wfcorePushKeyInput(SDL_SCANCODE_RETURN);
+	if ((pressed & (1u << 8)) != 0) wfcorePushKeyInput(SDL_SCANCODE_LCTRL);
+	if ((pressed & (1u << 9)) != 0) wfcorePushKeyInput(SDL_SCANCODE_LALT);
+	if ((pressed & (1u << 10)) != 0) wfcorePushKeyInput(SDL_SCANCODE_SPACE);
+	if ((pressed & (1u << 11)) != 0) wfcorePushKeyInput(SDL_SCANCODE_RETURN);
 	wfcore_last_buttons = buttons;
 }
 

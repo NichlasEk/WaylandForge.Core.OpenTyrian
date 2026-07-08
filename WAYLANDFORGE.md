@@ -31,6 +31,15 @@ The host sends input state as `WFIN` messages:
 - `uint64` last frame index
 - `uint64` reserved
 
+Current Tyrian action mapping:
+
+- WaylandForge `A` / keyboard `Z`: front fire / Space
+- WaylandForge `B` / keyboard `X`: rear weapon mode / Return
+- WaylandForge `C` / keyboard `C`: left sidekick / Left Ctrl
+- WaylandForge `X` / keyboard `A`: right sidekick / Left Alt
+- WaylandForge `Y` / keyboard `S`: extra front fire alias
+- WaylandForge `Z` / keyboard `D`: extra rear weapon alias
+
 Audio is sent to `waylandforge-audiod` over a separate Unix socket. Start the
 daemon first, then start this process with `OPENTYRIAN_WFCORE=1`. The default
 audio socket is `/tmp/waylandforge-audio.sock`; override it with
