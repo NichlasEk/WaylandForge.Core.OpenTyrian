@@ -63,6 +63,8 @@ static size_t wfex_frame_pixels;
 static uint64_t wfex_frame_index;
 static uint64_t wfex_max_frames;
 static uint32_t wfcore_last_buttons;
+static uint8_t wfcore_input_buffer[256];
+static size_t wfcore_input_buffer_used;
 static bool wfcore_mode;
 
 static void init_renderer(void);
@@ -459,6 +461,7 @@ static void deinit_wfex_export(void)
 		close(wfcore_socket_fd);
 		wfcore_socket_fd = -1;
 	}
+	wfcore_input_buffer_used = 0;
 }
 
 static void export_wfex_frame(SDL_Surface *surface)
@@ -537,21 +540,44 @@ void wfcorePollInput(void)
 	if (wfcore_socket_fd < 0)
 		return;
 
-	uint8_t header[32];
 	for (;;)
 	{
-		ssize_t read_count = recv(wfcore_socket_fd, header, sizeof(header), MSG_DONTWAIT);
+		if (wfcore_input_buffer_used == sizeof(wfcore_input_buffer))
+		{
+			wfcore_input_buffer_used = 0;
+		}
+
+		ssize_t read_count = recv(
+			wfcore_socket_fd,
+			wfcore_input_buffer + wfcore_input_buffer_used,
+			sizeof(wfcore_input_buffer) - wfcore_input_buffer_used,
+			MSG_DONTWAIT);
 		if (read_count < 0 && (errno == EAGAIN || errno == EWOULDBLOCK))
-			return;
+			break;
 		if (read_count <= 0)
-			return;
-		if (read_count == (ssize_t)sizeof(header) &&
-		    memcmp(header, "WFIN", 4) == 0)
+			break;
+		wfcore_input_buffer_used += (size_t)read_count;
+	}
+
+	size_t offset = 0;
+	while (wfcore_input_buffer_used - offset >= 32)
+	{
+		const uint8_t *header = wfcore_input_buffer + offset;
+		if (memcmp(header, "WFIN", 4) == 0)
 		{
 			uint32_t buttons;
 			memcpy(&buttons, header + 8, sizeof(buttons));
 			apply_wfcore_buttons(buttons);
+			offset += 32;
+			continue;
 		}
+		offset++;
+	}
+
+	if (offset > 0)
+	{
+		memmove(wfcore_input_buffer, wfcore_input_buffer + offset, wfcore_input_buffer_used - offset);
+		wfcore_input_buffer_used -= offset;
 	}
 }
 
