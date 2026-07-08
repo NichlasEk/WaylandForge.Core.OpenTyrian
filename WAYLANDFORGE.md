@@ -31,8 +31,22 @@ The host sends input state as `WFIN` messages:
 - `uint64` last frame index
 - `uint64` reserved
 
-Audio is not implemented yet. The intended next step is bounded PCM chunks on
-the same socket rather than a growing file.
+Audio is sent to `waylandforge-audiod` over a separate Unix socket. Start the
+daemon first, then start this process with `OPENTYRIAN_WFCORE=1`. The default
+audio socket is `/tmp/waylandforge-audio.sock`; override it with
+`WFAUDIO_SOCKET`.
+
+The core sends bounded `WFAU` PCM messages:
+
+- `uint32` magic: `WFAU`
+- `uint16` version: `1`
+- `uint16` format: `1` = F32LE
+- `uint32` sample rate: `48000`
+- `uint16` channels: `2`
+- `uint16` reserved
+- `uint32` frame count
+- `uint32` payload byte count
+- interleaved stereo float payload
 
 ## Build
 
@@ -41,3 +55,27 @@ make WITH_NETWORK=false
 ```
 
 The Tyrian data files are not committed.
+
+## Headless Smoke Test
+
+```sh
+cd /home/nichlas/WaylandForge/tools/waylandforge-audiod
+make
+./waylandforge-audiod
+```
+
+In another terminal:
+
+```sh
+OPENTYRIAN_WFCORE=1 \
+SDL_VIDEODRIVER=dummy \
+OPENTYRIAN_WFEX_PATH=/tmp/waylandforge-opentyrian-test.wfex \
+./opentyrian
+```
+
+Expected stderr includes:
+
+```text
+WF core audio enabled: 48000 Hz F32 stereo WFAU
+WF core audio socket connected: /tmp/waylandforge-audio.sock
+```

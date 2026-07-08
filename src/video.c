@@ -19,6 +19,7 @@
 #include "video.h"
 
 #include "keyboard.h"
+#include "loudness.h"
 #include "opentyr.h"
 #include "palette.h"
 #include "video_scale.h"
@@ -358,6 +359,8 @@ void JE_clr256(SDL_Surface *screen)
 void JE_showVGA(void) 
 { 
 	export_wfex_frame(VGAScreen);
+	if (wfcore_mode)
+		wfcore_pump_audio();
 	if (!wfcore_mode)
 	{
 		scale_and_flip(VGAScreen);

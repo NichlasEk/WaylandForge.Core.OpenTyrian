@@ -25,10 +25,18 @@
 #include "params.h"
 
 #include <assert.h>
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <unistd.h>
 
 #define OUTPUT_QUALITY 4  // 44.1 kHz
+#define WFCORE_AUDIO_RATE 48000
+#define WFCORE_AUDIO_PACKET_FRAMES 1024
+#define WFCORE_AUDIO_MAX_CATCHUP_FRAMES 4096
+#define WFCORE_AUDIO_SOCKET_PATH "/tmp/waylandforge-audio.sock"
 
 int audioSampleRate = 0;
 
@@ -73,6 +81,13 @@ static Uint8 channelVolume[CHANNEL_COUNT];
 #define CHANNEL_VOLUME_LEVELS 8
 
 static void audioCallback(void *userdata, Uint8 *stream, int size);
+static void init_audio_mixer_state(int sample_rate);
+static void lock_audio_state(void);
+static void unlock_audio_state(void);
+static bool wfcore_send_audio_packet(const float *samples, uint32_t frames);
+static bool wfcore_send_all(int fd, const void *buffer, size_t size);
+static void write_u16_le(uint8_t *target, uint16_t value);
+static void write_u32_le(uint8_t *target, uint32_t value);
 
 static void load_song(unsigned int song_num);
 
@@ -80,6 +95,13 @@ bool init_audio(void)
 {
 	if (audio_disabled)
 		return false;
+
+	if (getenv("OPENTYRIAN_WFCORE") != NULL)
+	{
+		init_audio_mixer_state(WFCORE_AUDIO_RATE);
+		fprintf(stderr, "WF core audio enabled: %d Hz F32 stereo WFAU\n", audioSampleRate);
+		return true;
+	}
 
 	SDL_AudioSpec ask, got;
 
@@ -109,7 +131,16 @@ bool init_audio(void)
 		return false;
 	}
 
-	audioSampleRate = got.freq;
+	init_audio_mixer_state(got.freq);
+
+	SDL_PauseAudioDevice(audioDevice, 0); // unpause
+
+	return true;
+}
+
+static void init_audio_mixer_state(int sample_rate)
+{
+	audioSampleRate = sample_rate;
 
 	samplesPerLdsUpdate = 2 * (audioSampleRate / ldsUpdate2Rate);
 	samplesPerLdsUpdateFrac = 2 * (audioSampleRate % ldsUpdate2Rate);
@@ -119,10 +150,6 @@ bool init_audio(void)
 		volumeFactorTable[i] = TO_FIXED(powf(10, (255 - i) * (-volumeRange / (20.0f * 255))));
 
 	opl_init();
-
-	SDL_PauseAudioDevice(audioDevice, 0); // unpause
-
-	return true;
 }
 
 static void audioCallback(void *userdata, Uint8 *stream, int size)
@@ -236,11 +263,62 @@ void deinit_audio(void)
 		audioDevice = 0;
 	}
 
-	SDL_QuitSubSystem(SDL_INIT_AUDIO);
+	if (audioDevice != 0 || SDL_WasInit(SDL_INIT_AUDIO))
+		SDL_QuitSubSystem(SDL_INIT_AUDIO);
 
 	memset(channelSampleCount, 0, sizeof channelSampleCount);
 
 	lds_free();
+}
+
+void wfcore_pump_audio(void)
+{
+	if (audio_disabled || getenv("OPENTYRIAN_WFCORE") == NULL)
+		return;
+
+	static uint32_t last_ticks;
+	static uint32_t carry_frames;
+	uint32_t now = SDL_GetTicks();
+	uint32_t frames_to_send;
+
+	if (last_ticks == 0)
+	{
+		last_ticks = now;
+		frames_to_send = WFCORE_AUDIO_RATE / 10;
+	}
+	else
+	{
+		uint32_t elapsed_ms = now - last_ticks;
+		last_ticks = now;
+		frames_to_send = carry_frames + (elapsed_ms * WFCORE_AUDIO_RATE) / 1000;
+		carry_frames = (elapsed_ms * WFCORE_AUDIO_RATE) % 1000;
+	}
+
+	if (frames_to_send > WFCORE_AUDIO_MAX_CATCHUP_FRAMES)
+		frames_to_send = WFCORE_AUDIO_MAX_CATCHUP_FRAMES;
+
+	while (frames_to_send > 0)
+	{
+		uint32_t packet_frames = MIN(frames_to_send, WFCORE_AUDIO_PACKET_FRAMES);
+		Sint16 mono[WFCORE_AUDIO_PACKET_FRAMES];
+		float stereo[WFCORE_AUDIO_PACKET_FRAMES * 2];
+
+		lock_audio_state();
+		audioCallback(NULL, (Uint8 *)mono, (int)(packet_frames * sizeof(*mono)));
+		unlock_audio_state();
+
+		for (uint32_t i = 0; i < packet_frames; i++)
+		{
+			float sample = (float)mono[i] / 32768.0f;
+			stereo[i * 2 + 0] = sample;
+			stereo[i * 2 + 1] = sample;
+		}
+
+		if (!wfcore_send_audio_packet(stereo, packet_frames))
+			return;
+
+		frames_to_send -= packet_frames;
+	}
 }
 
 void load_music(void)  // FKA NortSong.loadSong
@@ -279,22 +357,22 @@ void play_song(unsigned int song_num)  // FKA NortSong.playSong
 
 	if (song_num != song_playing)
 	{
-		SDL_LockAudioDevice(audioDevice);
+		lock_audio_state();
 
 		music_stopped = true;
 
-		SDL_UnlockAudioDevice(audioDevice);
+		unlock_audio_state();
 
 		load_song(song_num);
 
 		song_playing = song_num;
 	}
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	music_stopped = false;
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
 }
 
 void restart_song(void)  // FKA Player.selectSong(1)
@@ -302,13 +380,13 @@ void restart_song(void)  // FKA Player.selectSong(1)
 	if (audio_disabled)
 		return;
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	lds_rewind();
 
 	music_stopped = false;
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
 }
 
 void stop_song(void)  // FKA Player.selectSong(0)
@@ -316,11 +394,11 @@ void stop_song(void)  // FKA Player.selectSong(0)
 	if (audio_disabled)
 		return;
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	music_stopped = true;
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
 }
 
 void fade_song(void)  // FKA Player.selectSong($C001)
@@ -328,11 +406,11 @@ void fade_song(void)  // FKA Player.selectSong($C001)
 	if (audio_disabled)
 		return;
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	lds_fade(1);
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
 }
 
 void set_volume(Uint8 musicVolume_, Uint8 sampleVolume_)  // FKA NortSong.setVol and Player.setVol
@@ -340,12 +418,12 @@ void set_volume(Uint8 musicVolume_, Uint8 sampleVolume_)  // FKA NortSong.setVol
 	if (audio_disabled)
 		return;
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	musicVolume = musicVolume_;
 	sampleVolume = sampleVolume_;
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
 }
 
 void multiSamplePlay(const Sint16 *samples, size_t sampleCount, Uint8 chan, Uint8 vol)  // FKA Player.multiSamplePlay
@@ -356,11 +434,113 @@ void multiSamplePlay(const Sint16 *samples, size_t sampleCount, Uint8 chan, Uint
 	if (audio_disabled || samples_disabled)
 		return;
 
-	SDL_LockAudioDevice(audioDevice);
+	lock_audio_state();
 
 	channelSamples[chan] = samples;
 	channelSampleCount[chan] = sampleCount;
 	channelVolume[chan] = vol;
 
-	SDL_UnlockAudioDevice(audioDevice);
+	unlock_audio_state();
+}
+
+static void lock_audio_state(void)
+{
+	if (audioDevice != 0)
+		SDL_LockAudioDevice(audioDevice);
+}
+
+static void unlock_audio_state(void)
+{
+	if (audioDevice != 0)
+		SDL_UnlockAudioDevice(audioDevice);
+}
+
+static bool wfcore_send_audio_packet(const float *samples, uint32_t frames)
+{
+	static bool reported_enabled;
+	static bool reported_error;
+	const char *socket_path = getenv("WFAUDIO_SOCKET");
+	if (socket_path == NULL || socket_path[0] == '\0')
+		socket_path = WFCORE_AUDIO_SOCKET_PATH;
+
+	int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+	if (fd < 0)
+		return false;
+
+	struct sockaddr_un addr;
+	memset(&addr, 0, sizeof(addr));
+	addr.sun_family = AF_UNIX;
+	snprintf(addr.sun_path, sizeof(addr.sun_path), "%s", socket_path);
+	if (connect(fd, (struct sockaddr *)&addr, sizeof(addr)) != 0)
+	{
+		if (!reported_error)
+		{
+			fprintf(stderr, "warning: failed to connect WF audio socket '%s': %s\n", socket_path, strerror(errno));
+			reported_error = true;
+		}
+		close(fd);
+		return false;
+	}
+
+	uint32_t payload_bytes = frames * 2u * (uint32_t)sizeof(float);
+	uint8_t header[24] = { 'W', 'F', 'A', 'U' };
+	write_u16_le(header + 4, 1);
+	write_u16_le(header + 6, 1);
+	write_u32_le(header + 8, WFCORE_AUDIO_RATE);
+	write_u16_le(header + 12, 2);
+	write_u16_le(header + 14, 0);
+	write_u32_le(header + 16, frames);
+	write_u32_le(header + 20, payload_bytes);
+
+	if (!wfcore_send_all(fd, header, sizeof(header)) ||
+	    !wfcore_send_all(fd, samples, payload_bytes))
+	{
+		if (!reported_error)
+		{
+			fprintf(stderr, "warning: failed to write WF audio packet: %s\n", strerror(errno));
+			reported_error = true;
+		}
+		close(fd);
+		return false;
+	}
+
+	char response[96];
+	(void)recv(fd, response, sizeof(response), 0);
+	close(fd);
+	if (!reported_enabled)
+	{
+		fprintf(stderr, "WF core audio socket connected: %s\n", socket_path);
+		reported_enabled = true;
+	}
+	return true;
+}
+
+static bool wfcore_send_all(int fd, const void *buffer, size_t size)
+{
+	const uint8_t *bytes = buffer;
+	while (size > 0)
+	{
+		ssize_t written = send(fd, bytes, size, 0);
+		if (written < 0 && errno == EINTR)
+			continue;
+		if (written <= 0)
+			return false;
+		bytes += written;
+		size -= (size_t)written;
+	}
+	return true;
+}
+
+static void write_u16_le(uint8_t *target, uint16_t value)
+{
+	target[0] = (uint8_t)value;
+	target[1] = (uint8_t)(value >> 8);
+}
+
+static void write_u32_le(uint8_t *target, uint32_t value)
+{
+	target[0] = (uint8_t)value;
+	target[1] = (uint8_t)(value >> 8);
+	target[2] = (uint8_t)(value >> 16);
+	target[3] = (uint8_t)(value >> 24);
 }

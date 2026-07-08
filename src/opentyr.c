@@ -771,11 +771,6 @@ int main(int argc, char *argv[])
 
 	JE_paramCheck(argc, argv);
 
-	if (getenv("OPENTYRIAN_WFCORE") != NULL)
-	{
-		audio_disabled = true;
-	}
-
 	JE_scanForEpisodes();
 
 	init_video();
@@ -808,7 +803,10 @@ int main(int argc, char *argv[])
 
 	if (!audio_disabled)
 	{
-		printf("initializing SDL audio...\n");
+		if (getenv("OPENTYRIAN_WFCORE") != NULL)
+			printf("initializing WF core audio...\n");
+		else
+			printf("initializing SDL audio...\n");
 
 		init_audio();
 
